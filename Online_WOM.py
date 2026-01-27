@@ -106,10 +106,14 @@ class ConfigManager:
             return True
         return False
     
+    def _obtener_dia_actual(self):
+        dias = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']
+        return dias[datetime.now().weekday()]
+
     def guardar_feedback(self, tipo, usuario, feedback, ampliacion, dia=None):
         """Guarda feedback de un agente específico para un día"""
         if not dia:
-            dia = datetime.now().strftime('%A')
+            dia = self._obtener_dia_actual()
             
         self.db_mgr.guardar_feedback(tipo, usuario, dia, feedback, ampliacion)
         self.registrar_cambio()
@@ -117,7 +121,7 @@ class ConfigManager:
     def obtener_feedback(self, tipo, usuario, dia=None):
         """Obtiene feedback de un agente"""
         if not dia:
-            dia = datetime.now().strftime('%A')
+            dia = self._obtener_dia_actual()
         return self.db_mgr.obtener_feedback(tipo, usuario, dia)
 
     def guardar_replanificacion(self, tipo, usuario, dia, nuevo_turno):
@@ -187,7 +191,7 @@ class RosterProcessor:
                 'usuario_inb': ['usuario in', 'login in', 'usuario'], # Prioridad IN
                 'usuario_out': ['usuario out', 'login out', 'usuario'] # Prioridad OUT
             }
-            
+
             # Días de la semana
             dias_keywords = {
                 'Lunes': ['lunes', 'monday'],
@@ -451,20 +455,32 @@ class RequeridoProcessor:
                 if not dia_num or not (1 <= dia_num <= 31):
                     continue
                 
+                # Validar que no sea una columna de total (a veces tienen la fecha pero dicen TOTAL al lado)
+                # O que la columna anterior no sea la misma fecha (evitar duplicados si hay celdas combinadas)
+                if col_idx > col_inicio_fechas:
+                    prev_val = df.iloc[fila_fechas_idx, col_idx - 1]
+                    if str(prev_val) == str(celda_fecha):
+                        continue
+
                 # Leer franjas para este día
                 requeridos_dia = {}
                 franja_actual = datetime.strptime("00:00", "%H:%M")
                 
                 for fila_idx in range(fila_fechas_idx + 1, df.shape[0]):
                     try:
-                        # Intentar leer etiqueta de franja si es posible para validar
-                        lbl_franja = df.iloc[fila_idx, col_franjas_idx]
-                        
+                        # Validar si la fila parece ser de datos o un total
+                        lbl_franja = str(df.iloc[fila_idx, col_franjas_idx]).upper()
+                        if 'TOTAL' in lbl_franja or 'PROMEDIO' in lbl_franja:
+                            break
+
                         valor = df.iloc[fila_idx, col_idx]
                         req_val = 0
                         if pd.notna(valor):
                             try:
                                 req_val = int(float(valor))
+                                # Si el valor es absurdamente alto (ej > 500 para una franja de WOM),
+                                # probablemente es un total acumulado y no un requerido puntual
+                                # Pero mejor nos guiamos por la etiqueta de la fila.
                             except:
                                 req_val = 0
                         
@@ -746,7 +762,17 @@ class AsistenciaWOMApp:
         tab = ttk.Frame(self.notebook)
         self.notebook.add(tab, text="🚫 Ausentes Planificados INB")
         
-        frame_info = ttk.Frame(tab, padding=10)
+        toolbar = ttk.Frame(tab)
+        toolbar.pack(fill=tk.X, padx=5, pady=5)
+
+        ttk.Label(toolbar, text="Día:").pack(side=tk.LEFT, padx=5)
+        self.combo_dia_aus_inb = ttk.Combobox(toolbar, values=self.DIAS_SEMANA,
+                                          state='readonly', width=15)
+        self.combo_dia_aus_inb.pack(side=tk.LEFT, padx=5)
+        self.combo_dia_aus_inb.set(self.DIAS_SEMANA[datetime.now().weekday()])
+        self.combo_dia_aus_inb.bind('<<ComboboxSelected>>', lambda e: self.actualizar_ausentes_planificados())
+
+        frame_info = ttk.Frame(tab, padding=5)
         frame_info.pack(fill=tk.X)
         
         ttk.Label(frame_info, text="Agentes con permisos planificados (LOA, VAC, PSG, etc.) - Doble clic para re-planificar",
@@ -860,7 +886,17 @@ class AsistenciaWOMApp:
         tab = ttk.Frame(self.notebook)
         self.notebook.add(tab, text="🚫 Ausentes Planificados OUT")
         
-        frame_info = ttk.Frame(tab, padding=10)
+        toolbar = ttk.Frame(tab)
+        toolbar.pack(fill=tk.X, padx=5, pady=5)
+
+        ttk.Label(toolbar, text="Día:").pack(side=tk.LEFT, padx=5)
+        self.combo_dia_aus_out = ttk.Combobox(toolbar, values=self.DIAS_SEMANA,
+                                          state='readonly', width=15)
+        self.combo_dia_aus_out.pack(side=tk.LEFT, padx=5)
+        self.combo_dia_aus_out.set(self.DIAS_SEMANA[datetime.now().weekday()])
+        self.combo_dia_aus_out.bind('<<ComboboxSelected>>', lambda e: self.actualizar_ausentes_planificados())
+
+        frame_info = ttk.Frame(tab, padding=5)
         frame_info.pack(fill=tk.X)
         
         ttk.Label(frame_info, text="Agentes con permisos planificados (LOA, VAC, PSG, etc.) - Doble clic para re-planificar",
@@ -1554,18 +1590,22 @@ class AsistenciaWOMApp:
     
     def actualizar_ausentes_planificados(self):
         """Actualiza tablas de ausentes planificados"""
-        dia_actual = self.DIAS_SEMANA[datetime.now().weekday()]
+        dia_inb = self.combo_dia_aus_inb.get()
+        dia_out = self.combo_dia_aus_out.get()
         
+        # INB
         for item in self.tree_ausentes_inb.get_children():
             self.tree_ausentes_inb.delete(item)
         
+        feedbacks_inb = self.config_mgr.db_mgr.obtener_todos_feedbacks_dia('INB', dia_inb)
+
         for ausente_data in self.roster_proc.ausentes_planificados_inb:
-            if ausente_data['dia'] == dia_actual:
+            if ausente_data['dia'] == dia_inb:
                 agente = ausente_data['agente']
                 usuario = agente['usuario']
 
                 # Ocultar si ya fue re-planificado
-                fb = self.config_mgr.obtener_feedback('INB', usuario, dia_actual)
+                fb = feedbacks_inb.get(usuario, {})
                 if fb.get('feedback') == 'Re Planificado':
                     continue
 
@@ -1577,16 +1617,19 @@ class AsistenciaWOMApp:
                     ausente_data['permiso']
                 ), tags=(f"INB_{agente['usuario']}",))
         
+        # OUT
         for item in self.tree_ausentes_out.get_children():
             self.tree_ausentes_out.delete(item)
+
+        feedbacks_out = self.config_mgr.db_mgr.obtener_todos_feedbacks_dia('OUT', dia_out)
         
         for ausente_data in self.roster_proc.ausentes_planificados_out:
-            if ausente_data['dia'] == dia_actual:
+            if ausente_data['dia'] == dia_out:
                 agente = ausente_data['agente']
                 usuario = agente['usuario']
 
                 # Ocultar si ya fue re-planificado
-                fb = self.config_mgr.obtener_feedback('OUT', usuario, dia_actual)
+                fb = feedbacks_out.get(usuario, {})
                 if fb.get('feedback') == 'Re Planificado':
                     continue
 
@@ -2336,8 +2379,8 @@ class AsistenciaWOMApp:
             franja_actual += timedelta(minutes=30)
         
         tree.tag_configure('excelente', background='#003366', foreground='white')
-        tree.tag_configure('bueno', background='#006600', foreground='white')
-        tree.tag_configure('malo', background='#cc0000', foreground='white')
+        tree.tag_configure('bueno', background='#ccffcc', foreground='black') # Mismo verde que asistencia
+        tree.tag_configure('malo', background='#ffcccc', foreground='black') # Mismo rojo que asistencia
         
         cumplimiento_diario = (suma_conectados_con_req / suma_requeridos * 100) if suma_requeridos > 0 else 0
         lbl_resumen.config(text=f"Total Conectados (req>0): {suma_conectados_con_req} | Total Requeridos: {suma_requeridos} | Cumplimiento Diario: {cumplimiento_diario:.1f}%")

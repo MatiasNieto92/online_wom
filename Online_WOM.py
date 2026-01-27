@@ -1189,7 +1189,8 @@ class AsistenciaWOMApp:
 
                 for _, row in df.iterrows():
                     lob = str(row['Lob']).upper()
-                    tipo = 'INB' if 'INB' in lob else 'OUT'
+                    # WOM -> INB, WOM OUT -> OUT
+                    tipo = 'OUT' if lob == 'WOM OUT' else 'INB'
 
                     fecha = pd.to_datetime(row['Fecha'])
                     dia_mes = fecha.day
@@ -1220,7 +1221,8 @@ class AsistenciaWOMApp:
                 ])
 
             except Exception as e:
-                self.root.after(0, lambda: messagebox.showerror("Error SQL Server", f"No se pudo obtener datos:\n{str(e)}"))
+                error_info = str(e)
+                self.root.after(0, lambda msg=error_info: messagebox.showerror("Error SQL Server", f"No se pudo obtener datos:\n{msg}"))
             finally:
                 self.root.after(0, progress_win.destroy)
 

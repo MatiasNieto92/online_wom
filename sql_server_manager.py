@@ -8,8 +8,9 @@ class SQLServerManager:
         self.database = 'FlashReports'
         self.username = 'reportingadmin'
         self.password = 'Teleperformance1234$'
+        # Coincidir exactamente con el script funcional del usuario
         self.connection_string = (
-            "DRIVER={{SQL Server}};"
+            "DRIVER={SQL Server};"
             f"SERVER={self.server};"
             f"UID={self.username};"
             f"PWD={self.password};"

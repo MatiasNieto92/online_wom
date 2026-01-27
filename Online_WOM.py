@@ -26,8 +26,6 @@ class ConfigManager:
                 "roster": r"\\tpssgofs04.tpsouth.corp\SHARE\STAFF\03_WFM\02_MC\MissionControl\2019\16. WOM RETENCION IN\4.Roster Wom+Status\WOM Final Roster.xlsx",
                 "lilo_html": r"\\tpssgofs04.tpsouth.corp\SHARE\STAFF\03_WFM\02_MC\MissionControl\2019\16. WOM RETENCION IN\Crudos\Gestores TP Chile.html",
                 "lilo_csv": r"\\tpssgofs04.tpsouth.corp\SHARE\STAFF\03_WFM\02_MC\MissionControl\2019\16. WOM RETENCION IN\WOM OUT DESARROLLO\CRUDOS OUT\Estados por agente.csv",
-                "requerido_inb": r"\\tpssgofs04.tpsouth.corp\SHARE\STAFF\03_WFM\02_MC\MissionControl\2019\16. WOM RETENCION IN\4.Roster Wom+Status\WOM IN STATUS.xlsx",
-                "requerido_out": r"\\tpssgofs04.tpsouth.corp\SHARE\STAFF\03_WFM\02_MC\MissionControl\2019\16. WOM RETENCION IN\4.Roster Wom+Status\WOM OUT STATUS.xlsx",
                 "config_dir": self.ruta_config_dir
             },
             "correo": {
@@ -260,7 +258,7 @@ class RosterProcessor:
 
             df_inb = self.df[self.df.iloc[:, col_campana].astype(str).str.contains('Retención IN', na=False, case=False)].copy()
             self.agentes_inb = self._procesar_agentes(df_inb, col_indices, 'INB')
-            
+
             df_out = self.df[self.df.iloc[:, col_campana].astype(str).str.contains('Retención OUT', na=False, case=False)].copy()
             self.agentes_out = self._procesar_agentes(df_out, col_indices, 'OUT')
             
@@ -335,176 +333,6 @@ class RosterProcessor:
             }
         
         return {'tipo': 'vacio'}
-
-class RequeridoProcessor:
-    """Procesa archivos de requeridos mensuales"""
-    
-    def __init__(self, ruta_inb, ruta_out):
-        self.ruta_inb = ruta_inb
-        self.ruta_out = ruta_out
-        self.requeridos_inb = {}
-        self.requeridos_out = {}
-    
-    def procesar(self):
-        """Procesa ambos archivos de requeridos"""
-        try:
-            self.requeridos_inb = self._procesar_archivo(self.ruta_inb, 'INB')
-            self.requeridos_out = self._procesar_archivo(self.ruta_out, 'OUT')
-            return True
-        except Exception as e:
-            print(f"Error procesando requeridos: {e}")
-            return False
-    
-    def _procesar_archivo(self, ruta, tipo):
-        """Procesa un archivo buscando dinámicamente fechas y datos"""
-        try:
-            print(f"\n{'='*60}")
-            print(f"PROCESANDO REQUERIDOS {tipo}")
-            print(f"Ruta: {ruta}")
-            
-            # Leer primeras 200 filas para encontrar cabeceras
-            df = pd.read_excel(ruta, sheet_name='N2R (Original)', header=None, nrows=300)
-            print(f"Excel cargado preliminarmente. Buscando fila de fechas...")
-            
-            # 1. Buscar fila de fechas
-            fila_fechas_idx = -1
-            col_inicio_fechas = -1
-            
-            for idx, row in df.iterrows():
-                # Buscamos una fila que tenga muchas fechas (tipo datetime o strings de fecha)
-                fechas_encontradas = 0
-                for col_idx, valor in enumerate(row):
-                    if pd.notna(valor):
-                        valor_str = str(valor)
-                        # Criterios básicos de fecha
-                        if isinstance(valor, datetime) or \
-                           (isinstance(valor_str, str) and ('-' in valor_str or '/' in valor_str) and len(valor_str) < 20):
-                            fechas_encontradas += 1
-                
-                # Si encontramos más de 10 fechas en una fila, es probable que sea la cabecera
-                if fechas_encontradas > 10:
-                    fila_fechas_idx = idx
-                    # Encontrar primera columna de fecha
-                    for col_idx, valor in enumerate(row):
-                        if pd.notna(valor) and (isinstance(valor, datetime) or '-' in str(valor)):
-                            col_inicio_fechas = col_idx
-                            break
-                    break
-            
-            if fila_fechas_idx == -1:
-                print("❌ No se encontró la fila de fechas.")
-                return {}
-                
-            print(f"✅ Fila de fechas encontrada: {fila_fechas_idx + 1}")
-            
-            # 2. Buscar columna de franjas horarias (00:00, 00:30...)
-            # Generalmente está antes de las fechas
-            col_franjas_idx = -1
-            for col_idx in range(max(0, col_inicio_fechas - 5), col_inicio_fechas):
-                # Verificar si la columna tiene patrón de horas
-                es_hora = True
-                muestras = 0
-                for r in range(fila_fechas_idx + 1, min(fila_fechas_idx + 20, len(df))):
-                    val = df.iloc[r, col_idx]
-                    if pd.notna(val):
-                        muestras += 1
-                        val_str = str(val).strip()
-                        # Chequear formato HH:MM o decimal fraccionario
-                        if not (':' in val_str or isinstance(val, (int, float))):
-                            es_hora = False
-                            break
-                
-                if es_hora and muestras > 5:
-                    col_franjas_idx = col_idx
-                    break
-            
-            # Fallback: si no encuentra, asumir columna A (0) o B (1)
-            if col_franjas_idx == -1:
-                col_franjas_idx = 1 # Asumir B
-            
-            print(f"✅ Columna de franjas detectada: índice {col_franjas_idx}")
-            
-            # 3. Procesar datos
-            requeridos_por_dia = {}
-            
-            # Iterar columnas desde el inicio de fechas
-            for col_idx in range(col_inicio_fechas, df.shape[1]):
-                celda_fecha = df.iloc[fila_fechas_idx, col_idx]
-                if pd.isna(celda_fecha):
-                    continue
-                
-                # Obtener día numérico
-                dia_num = None
-                try:
-                    if isinstance(celda_fecha, datetime):
-                        dia_num = celda_fecha.day
-                    else:
-                        fecha_str = str(celda_fecha).strip()
-                        # Intentar parsear "YYYY-MM-DD" o "DD-MM-YYYY"
-                        if '-' in fecha_str:
-                            parts = fecha_str.split('-') # asume YYYY-MM-DD 
-                            if len(parts[0]) == 4:
-                                dia_num = int(parts[2].split()[0])
-                            else:
-                                dia_num = int(parts[0])
-                        elif '/' in fecha_str:
-                            parts = fecha_str.split('/')
-                            dia_num = int(parts[0])
-                except:
-                    continue
-                
-                if not dia_num or not (1 <= dia_num <= 31):
-                    continue
-                
-                # Validar que no sea una columna de total (a veces tienen la fecha pero dicen TOTAL al lado)
-                # O que la columna anterior no sea la misma fecha (evitar duplicados si hay celdas combinadas)
-                if col_idx > col_inicio_fechas:
-                    prev_val = df.iloc[fila_fechas_idx, col_idx - 1]
-                    if str(prev_val) == str(celda_fecha):
-                        continue
-
-                # Leer franjas para este día
-                requeridos_dia = {}
-                franja_actual = datetime.strptime("00:00", "%H:%M")
-                
-                for fila_idx in range(fila_fechas_idx + 1, df.shape[0]):
-                    try:
-                        # Validar si la fila parece ser de datos o un total
-                        lbl_franja = str(df.iloc[fila_idx, col_franjas_idx]).upper()
-                        if 'TOTAL' in lbl_franja or 'PROMEDIO' in lbl_franja:
-                            break
-
-                        valor = df.iloc[fila_idx, col_idx]
-                        req_val = 0.0
-                        if pd.notna(valor):
-                            try:
-                                req_val = float(valor)
-                                # Si el valor es absurdamente alto (ej > 500 para una franja de WOM),
-                                # probablemente es un total acumulado y no un requerido puntual
-                                # Pero mejor nos guiamos por la etiqueta de la fila.
-                            except:
-                                req_val = 0
-                        
-                        franja_str = franja_actual.strftime("%H:%M")
-                        requeridos_dia[franja_str] = req_val
-                        
-                        franja_actual += timedelta(minutes=30)
-                        if franja_actual.hour == 0 and franja_actual.minute == 0:
-                            break # Fin del día (24:00)
-                            
-                    except Exception:
-                        break
-                
-                requeridos_por_dia[dia_num] = requeridos_dia
-            
-            print(f"✅ Total días procesados: {len(requeridos_por_dia)}")
-            return requeridos_por_dia
-            
-        except Exception as e:
-            print(f"\n❌ ERROR CRÍTICO procesando {tipo}: {e}")
-            import traceback
-            traceback.print_exc()
-            return {}
 
 class LiLoProcessor:
     """Procesa archivos de Login-Logout"""
@@ -637,16 +465,15 @@ class AsistenciaWOMApp:
         menu_archivo = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Archivo", menu=menu_archivo)
         menu_archivo.add_command(label="Configuración", command=self.abrir_configuracion)
-        menu_archivo.add_command(label="Procesar Roster", command=self.procesar_roster)
-        menu_archivo.add_command(label="Procesar Requeridos", command=self.procesar_requeridos)
+        menu_archivo.add_command(label="Procesar Roster (Excel)", command=self.procesar_roster)
+        menu_archivo.add_command(label="Procesar Requeridos (SQL Server)", command=self.procesar_requeridos)
         menu_archivo.add_separator()
         menu_archivo.add_command(label="Salir", command=self.root.quit)
         
         menu_acciones = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Acciones", menu=menu_acciones)
         menu_acciones.add_command(label="Actualizar Asistencia", command=self.actualizar_asistencia)
-        menu_acciones.add_command(label="Cargar Requeridos desde Base de Datos (SQL Server)", command=self.cargar_requeridos_db)
-        menu_acciones.add_command(label="Cargar Requeridos desde Excel", command=self.cargar_requeridos_excel)
+        menu_acciones.add_command(label="Procesar Requeridos (SQL Server)", command=self.procesar_requeridos)
         menu_acciones.add_separator()
         menu_acciones.add_command(label="Enviar Reporte por Email", command=self.enviar_email)
         menu_acciones.add_command(label="Exportar a Excel", command=self.exportar_excel)
@@ -735,7 +562,7 @@ class AsistenciaWOMApp:
                   command=lambda: self.configurar_requeridos('INB')).pack(side=tk.LEFT, padx=(20, 5))
 
         ttk.Button(frame_selector, text="📥 Cargar desde SQL",
-                  command=self.cargar_requeridos_db).pack(side=tk.LEFT, padx=5)
+                  command=self.procesar_requeridos).pack(side=tk.LEFT, padx=5)
         
         ttk.Button(frame_selector, text="⚙️ Configurar Franjas", 
                   command=self.configurar_franjas).pack(side=tk.LEFT, padx=5)
@@ -862,7 +689,7 @@ class AsistenciaWOMApp:
                   command=lambda: self.configurar_requeridos('OUT')).pack(side=tk.LEFT, padx=(20, 5))
 
         ttk.Button(frame_selector, text="📥 Cargar desde SQL",
-                  command=self.cargar_requeridos_db).pack(side=tk.LEFT, padx=5)
+                  command=self.procesar_requeridos).pack(side=tk.LEFT, padx=5)
         
         ttk.Button(frame_selector, text="⚙️ Configurar Franjas", 
                   command=self.configurar_franjas).pack(side=tk.LEFT, padx=5)
@@ -1041,19 +868,6 @@ class AsistenciaWOMApp:
         ttk.Button(tab_rutas, text="...", width=3, 
                   command=lambda: self.seleccionar_archivo(entry_csv)).grid(row=3, column=2, padx=5)
         
-        ttk.Label(tab_rutas, text="Requerido INB:").grid(row=4, column=0, sticky=tk.W, padx=10, pady=5)
-        entry_req_inb = ttk.Entry(tab_rutas, width=60)
-        entry_req_inb.grid(row=4, column=1, padx=10, pady=5)
-        entry_req_inb.insert(0, self.config_mgr.config['rutas'].get('requerido_inb', ''))
-        ttk.Button(tab_rutas, text="...", width=3, 
-                  command=lambda: self.seleccionar_archivo(entry_req_inb)).grid(row=4, column=2, padx=5)
-        
-        ttk.Label(tab_rutas, text="Requerido OUT:").grid(row=5, column=0, sticky=tk.W, padx=10, pady=5)
-        entry_req_out = ttk.Entry(tab_rutas, width=60)
-        entry_req_out.grid(row=5, column=1, padx=10, pady=5)
-        entry_req_out.insert(0, self.config_mgr.config['rutas'].get('requerido_out', ''))
-        ttk.Button(tab_rutas, text="...", width=3, 
-                  command=lambda: self.seleccionar_archivo(entry_req_out)).grid(row=5, column=2, padx=5)
         
         tab_email = ttk.Frame(notebook)
         notebook.add(tab_email, text="Configuración Email")
@@ -1074,8 +888,6 @@ class AsistenciaWOMApp:
             self.config_mgr.config['rutas']['roster'] = entry_roster.get()
             self.config_mgr.config['rutas']['lilo_html'] = entry_html.get()
             self.config_mgr.config['rutas']['lilo_csv'] = entry_csv.get()
-            self.config_mgr.config['rutas']['requerido_inb'] = entry_req_inb.get()
-            self.config_mgr.config['rutas']['requerido_out'] = entry_req_out.get()
             self.config_mgr.guardar_config()
             messagebox.showinfo("Éxito", "Configuración guardada correctamente")
             config_win.destroy()
@@ -1348,74 +1160,69 @@ class AsistenciaWOMApp:
             messagebox.showerror("Error", f"Error procesando roster: {str(e)}")
     
     def procesar_requeridos(self):
-        """Procesa archivos de requeridos mensuales"""
-        try:
-            ruta_inb = self.config_mgr.config['rutas'].get('requerido_inb', '')
-            ruta_out = self.config_mgr.config['rutas'].get('requerido_out', '')
-            
-            if not os.path.exists(ruta_inb):
-                messagebox.showerror("Error", f"No se encuentra el archivo:\n{ruta_inb}")
-                return
-            
-            if not os.path.exists(ruta_out):
-                messagebox.showerror("Error", f"No se encuentra el archivo:\n{ruta_out}")
-                return
-            
-            # Mostrar ventana de progreso
-            progress_win = tk.Toplevel(self.root)
-            progress_win.title("Procesando Requeridos")
-            progress_win.geometry("400x150")
-            progress_win.transient(self.root)
-            
-            ttk.Label(progress_win, text="Procesando archivos de requeridos...", 
-                     font=('Arial', 10)).pack(pady=20)
-            progress_label = ttk.Label(progress_win, text="Iniciando...")
-            progress_label.pack(pady=10)
-            
-            self.root.update()
-            
-            self.requerido_proc = RequeridoProcessor(ruta_inb, ruta_out)
-            
-            progress_label.config(text="Procesando WOM IN STATUS.xlsx...")
-            self.root.update()
-            
-            if self.requerido_proc.procesar():
-                progress_label.config(text="Guardando en base de datos...")
-                self.root.update()
+        """Carga requeridos desde SQL Server (FlashReports) reemplazando la carga de Excel"""
+        progress_win = tk.Toplevel(self.root)
+        progress_win.title("Consultando SQL Server")
+        progress_win.geometry("400x150")
+        progress_win.transient(self.root)
+        progress_win.grab_set()
+
+        ttk.Label(progress_win, text="Consultando FlashReports.dbo.tbOAU...", font=('Arial', 10)).pack(pady=20)
+        progress_label = ttk.Label(progress_win, text="Estableciendo conexión...")
+        progress_label.pack(pady=10)
+        self.root.update()
+
+        def task():
+            try:
+                sql_mgr = SQLServerManager()
+                df = sql_mgr.fetch_requeridos(campaña='WOM')
                 
-                self.config_mgr.db_mgr.guardar_requeridos('INB', self.requerido_proc.requeridos_inb)
-                self.config_mgr.db_mgr.guardar_requeridos('OUT', self.requerido_proc.requeridos_out)
+                if df.empty:
+                    self.root.after(0, lambda: messagebox.showwarning("Sin Datos", "No se encontraron requeridos para la semana actual en SQL Server."))
+                    return
+
+                # Estructurar datos para SQLite
+                req_inb = {}
+                req_out = {}
+
+                for _, row in df.iterrows():
+                    lob = str(row['Lob']).upper()
+                    tipo = 'INB' if 'INB' in lob else 'OUT'
+
+                    fecha = pd.to_datetime(row['Fecha'])
+                    dia_mes = fecha.day
+
+                    franja = str(row['Franja'])
+                    if len(franja) == 4: # H:MM -> HH:MM
+                        franja = "0" + franja
+
+                    valor = float(row['Req'])
+
+                    target_dict = req_inb if tipo == 'INB' else req_out
+                    if dia_mes not in target_dict:
+                        target_dict[dia_mes] = {}
+                    target_dict[dia_mes][franja] = valor
+
+                # Guardar en SQLite local
+                self.config_mgr.db_mgr.guardar_requeridos('INB', req_inb)
+                self.config_mgr.db_mgr.guardar_requeridos('OUT', req_out)
                 self.config_mgr.registrar_cambio()
                 
-                progress_win.destroy()
+                # Calcular resumen para el mensaje de éxito
+                total_dias = len(set(req_inb.keys()) | set(req_out.keys()))
                 
-                # Mostrar resumen detallado
-                dias_inb = len(self.requerido_proc.requeridos_inb)
-                dias_out = len(self.requerido_proc.requeridos_out)
-                
-                # Calcular total de franjas procesadas
-                total_franjas_inb = sum(len(franjas) for franjas in self.requerido_proc.requeridos_inb.values())
-                total_franjas_out = sum(len(franjas) for franjas in self.requerido_proc.requeridos_out.values())
-                
-                messagebox.showinfo("Éxito", 
-                    f"✅ Requeridos procesados correctamente\n\n"
-                    f"📊 WOM INB:\n"
-                    f"   • Días procesados: {dias_inb}\n"
-                    f"   • Total franjas: {total_franjas_inb}\n\n"
-                    f"📊 WOM OUT:\n"
-                    f"   • Días procesados: {dias_out}\n"
-                    f"   • Total franjas: {total_franjas_out}\n\n"
-                    f"Los requeridos se aplicarán automáticamente\nen las proyecciones por día de la semana.")
-                
-                # Actualizar proyecciones
-                self.actualizar_proyeccion('INB')
-                self.actualizar_proyeccion('OUT')
-            else:
-                progress_win.destroy()
-                messagebox.showerror("Error", "No se pudieron procesar los requeridos.\nVerifique los archivos Excel.")
-        
-        except Exception as e:
-            messagebox.showerror("Error", f"Error procesando requeridos:\n{str(e)}")
+                self.root.after(0, lambda: [
+                    messagebox.showinfo("Éxito", f"✅ Requeridos de la semana actual cargados desde SQL Server correctamente.\n\nDías procesados: {total_dias}"),
+                    self.actualizar_proyeccion('INB'),
+                    self.actualizar_proyeccion('OUT')
+                ])
+
+            except Exception as e:
+                self.root.after(0, lambda: messagebox.showerror("Error SQL Server", f"No se pudo obtener datos:\n{str(e)}"))
+            finally:
+                self.root.after(0, progress_win.destroy)
+
+        threading.Thread(target=task, daemon=True).start()
     
     def cargar_roster_desde_config(self):
         agentes_inb = self.config_mgr.db_mgr.obtener_roster('INB')
@@ -1963,131 +1770,6 @@ class AsistenciaWOMApp:
         
         ttk.Button(win, text="💾 Guardar", command=guardar).pack(pady=20)
     
-    def cargar_requeridos_db(self):
-        """Carga requeridos desde SQL Server (FlashReports)"""
-        progress_win = tk.Toplevel(self.root)
-        progress_win.title("Conectando a SQL Server")
-        progress_win.geometry("400x150")
-        progress_win.transient(self.root)
-        progress_win.grab_set()
-
-        ttk.Label(progress_win, text="Consultando FlashReports.dbo.tbOAU...", font=('Arial', 10)).pack(pady=20)
-        progress_label = ttk.Label(progress_win, text="Estableciendo conexión...")
-        progress_label.pack(pady=10)
-        self.root.update()
-
-        def task():
-            try:
-                sql_mgr = SQLServerManager()
-                df = sql_mgr.fetch_requeridos(campaña='WOM')
-
-                if df.empty:
-                    self.root.after(0, lambda: messagebox.showwarning("Sin Datos", "No se encontraron requeridos para la semana actual en SQL Server."))
-                    return
-
-                # Estructurar datos para SQLite
-                # tbOAU.Lob -> 'INB' o 'OUT'
-                # tbOAU.Fecha -> date
-                # tbOAU.Franja -> HH:MM
-                # tbOAU.Req -> float
-
-                req_inb = {}
-                req_out = {}
-
-                for _, row in df.iterrows():
-                    # Normalizar LOB
-                    lob = str(row['Lob']).upper()
-                    tipo = 'INB' if 'INB' in lob else 'OUT'
-
-                    fecha = pd.to_datetime(row['Fecha'])
-                    dia_mes = fecha.day
-
-                    franja = str(row['Franja'])
-                    if len(franja) == 4: # H:MM -> HH:MM
-                        franja = "0" + franja
-
-                    valor = float(row['Req'])
-
-                    target_dict = req_inb if tipo == 'INB' else req_out
-                    if dia_mes not in target_dict:
-                        target_dict[dia_mes] = {}
-                    target_dict[dia_mes][franja] = valor
-
-                # Guardar en SQLite
-                self.config_mgr.db_mgr.guardar_requeridos('INB', req_inb)
-                self.config_mgr.db_mgr.guardar_requeridos('OUT', req_out)
-                self.config_mgr.registrar_cambio()
-
-                self.root.after(0, lambda: [
-                    messagebox.showinfo("Éxito", "Requeridos de la semana actual cargados desde SQL Server correctamente."),
-                    self.actualizar_proyeccion('INB'),
-                    self.actualizar_proyeccion('OUT')
-                ])
-
-            except Exception as e:
-                self.root.after(0, lambda: messagebox.showerror("Error SQL Server", f"No se pudo obtener datos:\n{str(e)}"))
-            finally:
-                self.root.after(0, progress_win.destroy)
-
-        threading.Thread(target=task, daemon=True).start()
-
-    def cargar_requeridos_excel(self):
-        """Carga requeridos desde Excel o clipboard"""
-        win = tk.Toplevel(self.root)
-        win.title("Cargar Requeridos")
-        win.geometry("600x400")
-        
-        ttk.Label(win, text="Cargar Requeridos desde Excel o Clipboard", 
-                 font=('Arial', 12, 'bold')).pack(pady=10)
-        
-        notebook = ttk.Notebook(win)
-        notebook.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
-        
-        tab_excel = ttk.Frame(notebook)
-        notebook.add(tab_excel, text="Desde Archivo Excel")
-        
-        ttk.Label(tab_excel, text="Seleccione archivo Excel con requeridos:", 
-                 font=('Arial', 10)).pack(pady=20)
-        ttk.Label(tab_excel, text="Formato esperado: Columnas por día, filas por franja horaria", 
-                 font=('Arial', 9, 'italic')).pack(pady=5)
-        
-        def cargar_desde_excel():
-            archivo = filedialog.askopenfilename(
-                title="Seleccionar archivo Excel",
-                filetypes=[("Excel files", "*.xlsx *.xls")]
-            )
-            if archivo:
-                try:
-                    df = pd.read_excel(archivo)
-                    messagebox.showinfo("Éxito", "Requeridos cargados desde Excel")
-                    win.destroy()
-                except Exception as e:
-                    messagebox.showerror("Error", f"Error cargando Excel: {str(e)}")
-        
-        ttk.Button(tab_excel, text="📂 Seleccionar Archivo", command=cargar_desde_excel).pack(pady=20)
-        
-        tab_clipboard = ttk.Frame(notebook)
-        notebook.add(tab_clipboard, text="Desde Portapapeles (Copiar/Pegar)")
-        
-        ttk.Label(tab_clipboard, text="Pegue aquí la tabla copiada desde Excel:", 
-                 font=('Arial', 10)).pack(pady=10)
-        
-        text_area = tk.Text(tab_clipboard, width=60, height=15)
-        text_area.pack(padx=10, pady=10)
-        
-        def cargar_desde_clipboard():
-            contenido = text_area.get("1.0", tk.END).strip()
-            if not contenido:
-                messagebox.showwarning("Advertencia", "Pegue datos primero")
-                return
-            
-            try:
-                messagebox.showinfo("Éxito", "Requeridos cargados desde portapapeles")
-                win.destroy()
-            except Exception as e:
-                messagebox.showerror("Error", f"Error procesando datos: {str(e)}")
-        
-        ttk.Button(tab_clipboard, text="✅ Cargar Datos", command=cargar_desde_clipboard).pack(pady=10)
     
     def mostrar_desconectados(self, tipo):
         agentes = self.roster_proc.agentes_inb if tipo == 'INB' else self.roster_proc.agentes_out

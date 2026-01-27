@@ -11,6 +11,7 @@ import re
 import threading
 import time
 from db_manager import DatabaseManager
+from sql_server_manager import SQLServerManager
 
 class ConfigManager:
     """Maneja la configuración de la aplicación con sincronización en red"""
@@ -644,6 +645,7 @@ class AsistenciaWOMApp:
         menu_acciones = tk.Menu(menubar, tearoff=0)
         menubar.add_cascade(label="Acciones", menu=menu_acciones)
         menu_acciones.add_command(label="Actualizar Asistencia", command=self.actualizar_asistencia)
+        menu_acciones.add_command(label="Cargar Requeridos desde Base de Datos (SQL Server)", command=self.cargar_requeridos_db)
         menu_acciones.add_command(label="Cargar Requeridos desde Excel", command=self.cargar_requeridos_excel)
         menu_acciones.add_separator()
         menu_acciones.add_command(label="Enviar Reporte por Email", command=self.enviar_email)
@@ -730,7 +732,10 @@ class AsistenciaWOMApp:
         self.combo_dia_inb.bind('<<ComboboxSelected>>', lambda e: self.actualizar_proyeccion('INB'))
         
         ttk.Button(frame_selector, text="Configurar Requeridos", 
-                  command=lambda: self.configurar_requeridos('INB')).pack(side=tk.LEFT, padx=20)
+                  command=lambda: self.configurar_requeridos('INB')).pack(side=tk.LEFT, padx=(20, 5))
+
+        ttk.Button(frame_selector, text="📥 Cargar desde SQL",
+                  command=self.cargar_requeridos_db).pack(side=tk.LEFT, padx=5)
         
         ttk.Button(frame_selector, text="⚙️ Configurar Franjas", 
                   command=self.configurar_franjas).pack(side=tk.LEFT, padx=5)
@@ -854,7 +859,10 @@ class AsistenciaWOMApp:
         self.combo_dia_out.bind('<<ComboboxSelected>>', lambda e: self.actualizar_proyeccion('OUT'))
         
         ttk.Button(frame_selector, text="Configurar Requeridos", 
-                  command=lambda: self.configurar_requeridos('OUT')).pack(side=tk.LEFT, padx=20)
+                  command=lambda: self.configurar_requeridos('OUT')).pack(side=tk.LEFT, padx=(20, 5))
+
+        ttk.Button(frame_selector, text="📥 Cargar desde SQL",
+                  command=self.cargar_requeridos_db).pack(side=tk.LEFT, padx=5)
         
         ttk.Button(frame_selector, text="⚙️ Configurar Franjas", 
                   command=self.configurar_franjas).pack(side=tk.LEFT, padx=5)
@@ -1955,6 +1963,74 @@ class AsistenciaWOMApp:
         
         ttk.Button(win, text="💾 Guardar", command=guardar).pack(pady=20)
     
+    def cargar_requeridos_db(self):
+        """Carga requeridos desde SQL Server (FlashReports)"""
+        progress_win = tk.Toplevel(self.root)
+        progress_win.title("Conectando a SQL Server")
+        progress_win.geometry("400x150")
+        progress_win.transient(self.root)
+        progress_win.grab_set()
+
+        ttk.Label(progress_win, text="Consultando FlashReports.dbo.tbOAU...", font=('Arial', 10)).pack(pady=20)
+        progress_label = ttk.Label(progress_win, text="Estableciendo conexión...")
+        progress_label.pack(pady=10)
+        self.root.update()
+
+        def task():
+            try:
+                sql_mgr = SQLServerManager()
+                df = sql_mgr.fetch_requeridos(campaña='WOM')
+
+                if df.empty:
+                    self.root.after(0, lambda: messagebox.showwarning("Sin Datos", "No se encontraron requeridos para la semana actual en SQL Server."))
+                    return
+
+                # Estructurar datos para SQLite
+                # tbOAU.Lob -> 'INB' o 'OUT'
+                # tbOAU.Fecha -> date
+                # tbOAU.Franja -> HH:MM
+                # tbOAU.Req -> float
+
+                req_inb = {}
+                req_out = {}
+
+                for _, row in df.iterrows():
+                    # Normalizar LOB
+                    lob = str(row['Lob']).upper()
+                    tipo = 'INB' if 'INB' in lob else 'OUT'
+
+                    fecha = pd.to_datetime(row['Fecha'])
+                    dia_mes = fecha.day
+
+                    franja = str(row['Franja'])
+                    if len(franja) == 4: # H:MM -> HH:MM
+                        franja = "0" + franja
+
+                    valor = float(row['Req'])
+
+                    target_dict = req_inb if tipo == 'INB' else req_out
+                    if dia_mes not in target_dict:
+                        target_dict[dia_mes] = {}
+                    target_dict[dia_mes][franja] = valor
+
+                # Guardar en SQLite
+                self.config_mgr.db_mgr.guardar_requeridos('INB', req_inb)
+                self.config_mgr.db_mgr.guardar_requeridos('OUT', req_out)
+                self.config_mgr.registrar_cambio()
+
+                self.root.after(0, lambda: [
+                    messagebox.showinfo("Éxito", "Requeridos de la semana actual cargados desde SQL Server correctamente."),
+                    self.actualizar_proyeccion('INB'),
+                    self.actualizar_proyeccion('OUT')
+                ])
+
+            except Exception as e:
+                self.root.after(0, lambda: messagebox.showerror("Error SQL Server", f"No se pudo obtener datos:\n{str(e)}"))
+            finally:
+                self.root.after(0, progress_win.destroy)
+
+        threading.Thread(target=task, daemon=True).start()
+
     def cargar_requeridos_excel(self):
         """Carga requeridos desde Excel o clipboard"""
         win = tk.Toplevel(self.root)

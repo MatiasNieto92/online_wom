@@ -442,7 +442,7 @@ class AsistenciaWOMApp:
         self.config_mgr = ConfigManager()
         self.roster_proc = None
         self.lilo_proc = None
-        self.requerido_proc = None
+        self.requeridos_memoria = None
         self.auto_sync = True
         
         # Variables para ordenamiento
@@ -767,13 +767,15 @@ class AsistenciaWOMApp:
             self.actualizar_asistencia()
     
     def cargar_requeridos_desde_config(self):
-        """Carga requeridos desde DB"""
+        """Carga requeridos desde DB para cache local"""
         req_inb = self.config_mgr.db_mgr.obtener_requeridos('INB')
         req_out = self.config_mgr.db_mgr.obtener_requeridos('OUT')
         if req_inb or req_out:
-            self.requerido_proc = RequeridoProcessor('', '')
-            self.requerido_proc.requeridos_inb = req_inb
-            self.requerido_proc.requeridos_out = req_out
+            # Usamos un diccionario simple en lugar de la clase eliminada RequeridoProcessor
+            self.requeridos_memoria = {
+                'inb': req_inb,
+                'out': req_out
+            }
     
     def iniciar_sincronizacion_automatica(self):
         """Inicia thread de sincronización automática"""
@@ -2022,12 +2024,9 @@ class AsistenciaWOMApp:
         fuente_requeridos = "Ninguna"
         
         try:
-            # NIVEL 1: Intentar desde requeridos procesados en memoria (Excel)
-            if self.requerido_proc and hasattr(self.requerido_proc, 'requeridos_inb'):
-                if tipo == 'INB':
-                    todos_requeridos = self.requerido_proc.requeridos_inb
-                else:
-                    todos_requeridos = self.requerido_proc.requeridos_out
+            # NIVEL 1: Intentar desde requeridos procesados en memoria
+            if self.requeridos_memoria:
+                todos_requeridos = self.requeridos_memoria.get(tipo.lower(), {})
                 
                 print(f"📊 Días disponibles en memoria: {sorted(todos_requeridos.keys())}")
                 
@@ -2043,12 +2042,12 @@ class AsistenciaWOMApp:
 
                 if dia_mes_proyectado in dias_validos_memoria:
                     requeridos_config = dias_validos_memoria[dia_mes_proyectado]
-                    fuente_requeridos = f"Excel en memoria (día {dia_mes_proyectado})"
+                    fuente_requeridos = f"Memoria (día {dia_mes_proyectado})"
                 elif dias_validos_memoria:
                     # Buscar día más cercano
                     dia_cercano = min(dias_validos_memoria.keys(), key=lambda x: abs(x - dia_mes_proyectado))
                     requeridos_config = dias_validos_memoria[dia_cercano]
-                    fuente_requeridos = f"Excel en memoria (día {dia_cercano} - cercano a {dia_mes_proyectado})"
+                    fuente_requeridos = f"Memoria (día {dia_cercano} - cercano a {dia_mes_proyectado})"
             
             # NIVEL 2: Intentar desde base de datos si falló Nivel 1
             if not requeridos_config:

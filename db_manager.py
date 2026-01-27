@@ -24,6 +24,8 @@ class DatabaseManager:
         if not conn:
             return
         try:
+            # Habilitar modo WAL para mejor concurrencia en red
+            conn.execute("PRAGMA journal_mode=WAL")
             with conn:
                 # Configuración general (JSON strings para objetos complejos)
                 conn.execute("""

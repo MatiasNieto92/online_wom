@@ -8,15 +8,21 @@ class SQLServerManager:
         self.database = 'FlashReports'
         self.username = 'reportingadmin'
         self.password = 'Teleperformance1234$'
-        # Coincidir exactamente con el script funcional del usuario
+
+        # Usamos el formato exacto del usuario para evitar errores de sintaxis ODBC
         self.connection_string = (
-            "DRIVER={SQL Server};"
-            f"SERVER={self.server};"
-            f"UID={self.username};"
-            f"PWD={self.password};"
-            f"DATABASE={self.database};"
+            "DRIVER={{SQL Server}};"
+            "SERVER={server};"
+            "UID={username};"
+            "PWD={password};"
+            "DATABASE={database};"
             "APP=Microsoft Office 2016;"
             "WSID=T3-FORCE-SANTUR;"
+        ).format(
+            server=self.server,
+            username=self.username,
+            password=self.password,
+            database=self.database
         )
 
     def get_week_range(self):
@@ -30,12 +36,14 @@ class SQLServerManager:
         fecha_inicio, fecha_fin = self.get_week_range()
         connection = None
         try:
-            connection = pyodbc.connect(self.connection_string, timeout=10)
+            # Aumentar timeout y usar fast_executemany si aplica (aunque es select)
+            connection = pyodbc.connect(self.connection_string, timeout=15)
             query = """
                 SELECT tbOAU.Lob, tbOAU.Fecha, tbOAU.Franja, tbOAU.Req
                 FROM FlashReports.dbo.tbOAU tbOAU (NOLOCK)
                 WHERE (tbOAU.Campaña=?) AND (tbOAU.Fecha BETWEEN ? AND ?)
                 """
+            # Usar chunksize si los datos fueran masivos, pero para una semana está bien
             df = pd.read_sql(query, connection, params=(campaña, fecha_inicio, fecha_fin))
             return df
         except Exception as e:

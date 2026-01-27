@@ -335,19 +335,44 @@ class RosterProcessor:
         return {'tipo': 'vacio'}
 
 class LiLoProcessor:
-    """Procesa archivos de Login-Logout"""
+    """Procesa archivos de Login-Logout con optimización de carga"""
     
     def __init__(self, ruta_html, ruta_csv):
         self.ruta_html = ruta_html
         self.ruta_csv = ruta_csv
         self.usuarios_conectados = {}
+        self._last_mtime_html = 0
+        self._last_mtime_csv = 0
+        self._cache_html = {}
+        self._cache_csv = {}
     
-    def procesar(self):
-        conectados_html = self._procesar_html()
-        conectados_csv = self._procesar_csv()
-        
-        self.usuarios_conectados = {**conectados_html, **conectados_csv}
-        return True
+    def procesar(self, force=False):
+        changed = False
+
+        # Procesar HTML solo si cambió
+        try:
+            if os.path.exists(self.ruta_html):
+                mtime = os.path.getmtime(self.ruta_html)
+                if mtime > self._last_mtime_html or force:
+                    self._cache_html = self._procesar_html()
+                    self._last_mtime_html = mtime
+                    changed = True
+        except: pass
+
+        # Procesar CSV solo si cambió
+        try:
+            if os.path.exists(self.ruta_csv):
+                mtime = os.path.getmtime(self.ruta_csv)
+                if mtime > self._last_mtime_csv or force:
+                    self._cache_csv = self._procesar_csv()
+                    self._last_mtime_csv = mtime
+                    changed = True
+        except: pass
+
+        if changed or not self.usuarios_conectados:
+            self.usuarios_conectados = {**self._cache_html, **self._cache_csv}
+
+        return changed
     
     def _procesar_html(self):
         usuarios = {}
@@ -1189,7 +1214,7 @@ class AsistenciaWOMApp:
 
                 for _, row in df.iterrows():
                     lob = str(row['Lob']).upper()
-                    # WOM -> INB, WOM OUT -> OUT
+                    # Mapeo: WOM -> INB, WOM OUT -> OUT
                     tipo = 'OUT' if lob == 'WOM OUT' else 'INB'
 
                     fecha = pd.to_datetime(row['Fecha'])
@@ -1214,15 +1239,22 @@ class AsistenciaWOMApp:
                 # Calcular resumen para el mensaje de éxito
                 total_dias = len(set(req_inb.keys()) | set(req_out.keys()))
                 
-                self.root.after(0, lambda: [
-                    messagebox.showinfo("Éxito", f"✅ Requeridos de la semana actual cargados desde SQL Server correctamente.\n\nDías procesados: {total_dias}"),
-                    self.actualizar_proyeccion('INB'),
+                # Actualizar cache en memoria
+                self.cargar_requeridos_desde_config()
+
+                def success_ui():
+                    messagebox.showinfo("Éxito", f"✅ Requeridos de la semana actual cargados desde SQL Server correctamente.\n\nDías procesados: {total_dias}")
+                    self.actualizar_proyeccion('INB')
                     self.actualizar_proyeccion('OUT')
-                ])
+
+                self.root.after(0, success_ui)
 
             except Exception as e:
-                error_info = str(e)
-                self.root.after(0, lambda msg=error_info: messagebox.showerror("Error SQL Server", f"No se pudo obtener datos:\n{msg}"))
+                # Captura segura del error para evitar NameError en el hilo principal
+                error_msg = str(e)
+                def error_ui(msg=error_msg):
+                    messagebox.showerror("Error SQL Server", f"No se pudo obtener datos:\n{msg}")
+                self.root.after(0, error_ui)
             finally:
                 self.root.after(0, progress_win.destroy)
 
@@ -1261,19 +1293,17 @@ class AsistenciaWOMApp:
             return
         
         try:
-            # PASO CRÍTICO 1: Guardar feedbacks actuales visibles ANTES de refrescar
-            # Esto asegura que si el usuario movió algo pero no se guardó en JSON, se guarde ahora
-            print("💾 Guardando estado actual antes de actualizar...")
-            self._guardar_feedbacks_actuales('INB')
-            self._guardar_feedbacks_actuales('OUT')
+            # Optimización: Ya no guardamos feedbacks desde la GUI al actualizar,
+            # ya que ahora se guardan instantáneamente en SQLite al editar.
             
-            # PASO 2: Procesar nuevos datos de conexión (LiLo)
+            # PASO 1: Procesar nuevos datos de conexión (LiLo)
             print("🔄 Procesando datos de conexión...")
-            self.lilo_proc = LiLoProcessor(
-                self.config_mgr.config['rutas']['lilo_html'],
-                self.config_mgr.config['rutas']['lilo_csv']
-            )
-            self.lilo_proc.procesar()
+            if not self.lilo_proc:
+                self.lilo_proc = LiLoProcessor(
+                    self.config_mgr.config['rutas']['lilo_html'],
+                    self.config_mgr.config['rutas']['lilo_csv']
+                )
+            self.lilo_proc.procesar(force=True)
             
             # PASO 3: Actualizar tablas (leyendo los feedbacks que acabamos de guardar)
             self.actualizar_tabla_asistencia('INB')

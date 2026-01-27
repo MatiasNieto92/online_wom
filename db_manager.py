@@ -86,10 +86,28 @@ class DatabaseManager:
                         tipo TEXT,
                         dia_mes INTEGER,
                         franja TEXT,
-                        valor INTEGER,
+                        valor REAL,
                         PRIMARY KEY (tipo, dia_mes, franja)
                     )
                 """)
+
+                # Migración automática de INTEGER a REAL si fuera necesario
+                cur = conn.execute("PRAGMA table_info(requeridos)")
+                for col in cur.fetchall():
+                    if col[1] == 'valor' and col[2].upper() == 'INTEGER':
+                        conn.execute("ALTER TABLE requeridos RENAME TO requeridos_old")
+                        conn.execute("""
+                            CREATE TABLE requeridos (
+                                tipo TEXT,
+                                dia_mes INTEGER,
+                                franja TEXT,
+                                valor REAL,
+                                PRIMARY KEY (tipo, dia_mes, franja)
+                            )
+                        """)
+                        conn.execute("INSERT INTO requeridos SELECT * FROM requeridos_old")
+                        conn.execute("DROP TABLE requeridos_old")
+                        break
 
         except Exception as e:
             print(f"Error inicializando base de datos: {e}")

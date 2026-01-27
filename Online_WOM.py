@@ -474,10 +474,10 @@ class RequeridoProcessor:
                             break
 
                         valor = df.iloc[fila_idx, col_idx]
-                        req_val = 0
+                        req_val = 0.0
                         if pd.notna(valor):
                             try:
-                                req_val = int(float(valor))
+                                req_val = float(valor)
                                 # Si el valor es absurdamente alto (ej > 500 para una franja de WOM),
                                 # probablemente es un total acumulado y no un requerido puntual
                                 # Pero mejor nos guiamos por la etiqueta de la fila.
@@ -2358,14 +2358,20 @@ class AsistenciaWOMApp:
             proyeccion = conectados - requeridos
             cumplimiento = (conectados / requeridos * 100) if requeridos > 0 else 0
             
-            proyeccion_str = f"+{proyeccion}" if proyeccion >= 0 else str(proyeccion)
+            # Formatear valores para visualización (0 decimales en req y proy para limpieza)
+            req_display = f"{requeridos:.0f}"
+            if proyeccion >= 0:
+                proy_display = f"+{proyeccion:.0f}"
+            else:
+                proy_display = f"{proyeccion:.0f}"
+
             cumplimiento_str = f"{cumplimiento:.1f}%"
             
             item_id = tree.insert('', 'end', values=(
                 franja_str,
-                requeridos,
+                req_display,
                 conectados,
-                proyeccion_str,
+                proy_display,
                 cumplimiento_str
             ))
             
@@ -2383,7 +2389,7 @@ class AsistenciaWOMApp:
         tree.tag_configure('malo', background='#ffcccc', foreground='black') # Mismo rojo que asistencia
         
         cumplimiento_diario = (suma_conectados_con_req / suma_requeridos * 100) if suma_requeridos > 0 else 0
-        lbl_resumen.config(text=f"Total Conectados (req>0): {suma_conectados_con_req} | Total Requeridos: {suma_requeridos} | Cumplimiento Diario: {cumplimiento_diario:.1f}%")
+        lbl_resumen.config(text=f"Total Conectados (req>0): {suma_conectados_con_req} | Total Requeridos: {suma_requeridos:.1f} | Cumplimiento Diario: {cumplimiento_diario:.1f}%")
     
     def calcular_conectados_franja(self, tipo, dia, franja_dt):
         agentes = self.roster_proc.agentes_inb if tipo == 'INB' else self.roster_proc.agentes_out

@@ -1,0 +1,27 @@
+{
+    "rutas": {
+        "roster": "\\\\tpssgofs04.tpsouth.corp\\SHARE\\STAFF\\03_WFM\\02_MC\\MissionControl\\2019\\16. WOM RETENCION IN\\4.Roster Wom+Status\\WOM Final Roster.xlsx",
+        "lilo_html": "\\\\tpssgofs04.tpsouth.corp\\SHARE\\STAFF\\03_WFM\\02_MC\\MissionControl\\2019\\16. WOM RETENCION IN\\Crudos\\Gestores TP Chile.html",
+        "lilo_csv": "\\\\tpssgofs04.tpsouth.corp\\SHARE\\STAFF\\03_WFM\\02_MC\\MissionControl\\2019\\16. WOM RETENCION IN\\WOM OUT DESARROLLO\\CRUDOS OUT\\Estados por agente.csv",
+        "requerido_inb": "\\\\tpssgofs04.tpsouth.corp\\SHARE\\STAFF\\03_WFM\\02_MC\\MissionControl\\2019\\16. WOM RETENCION IN\\4.Roster Wom+Status\\WOM IN STATUS.xlsx",
+        "requerido_out": "\\\\tpssgofs04.tpsouth.corp\\SHARE\\STAFF\\03_WFM\\02_MC\\MissionControl\\2019\\16. WOM RETENCION IN\\4.Roster Wom+Status\\WOM OUT STATUS.xlsx",
+        "config_dir": "/app"
+    },
+    "correo": {
+        "destinatarios": [
+            "gerardo.yanezurra@teleperformance.com",
+            "williams.moreno@servicio.wom.cl"
+        ],
+        "cc": [
+            "G1Force@teleperformance.cl",
+            "fabian.augustobernardino@teleperformance.com"
+        ]
+    },
+    "proyeccion": {
+        "hora_inicio": "09:00",
+        "hora_fin": "18:30"
+    },
+    "requeridos_inb": {},
+    "requeridos_out": {},
+    "ultima_actualizacion": null
+}

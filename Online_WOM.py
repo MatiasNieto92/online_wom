@@ -2,20 +2,103 @@ import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import json
 import os
+import sqlite3
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 import pandas as pd
 from bs4 import BeautifulSoup
-import win32com.client as win32
+try:
+    import win32com.client as win32
+    HAS_WIN32 = True
+except ImportError:
+    HAS_WIN32 = False
 from pathlib import Path
 import re
 import threading
 import time
+import subprocess
+import sys
+
+class DatabaseManager:
+    """Maneja la persistencia en SQLite para acceso simultáneo"""
+
+    def __init__(self, db_path):
+        self.db_path = db_path
+        self._init_db()
+
+    @contextmanager
+    def get_connection(self):
+        """Context manager para conexiones SQLite con timeout y modo journal seguro para red"""
+        conn = sqlite3.connect(self.db_path, timeout=30)
+        # DELETE es más seguro para archivos en red (UNC) que WAL
+        conn.execute('PRAGMA journal_mode=DELETE')
+        try:
+            yield conn
+        finally:
+            conn.close()
+
+    def _init_db(self):
+        """Inicializa esquema de base de datos"""
+        with self.get_connection() as conn:
+            # Tabla de feedbacks por agente y día
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS feedbacks (
+                    id TEXT PRIMARY KEY,
+                    tipo TEXT,
+                    usuario TEXT,
+                    dia TEXT,
+                    feedback TEXT,
+                    ampliacion TEXT,
+                    fecha TEXT
+                )
+            ''')
+
+            # Tabla de modificaciones manuales de turno
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS modificaciones_turno (
+                    id TEXT PRIMARY KEY,
+                    tipo TEXT,
+                    usuario TEXT,
+                    dia TEXT,
+                    nuevo_turno TEXT,
+                    fecha TEXT
+                )
+            ''')
+
+            # Tabla para sincronización global
+            conn.execute('''
+                CREATE TABLE IF NOT EXISTS sync_info (
+                    key TEXT PRIMARY KEY,
+                    valor TEXT
+                )
+            ''')
+
+            # Inicializar timestamp de sincronización si no existe
+            conn.execute('''
+                INSERT OR IGNORE INTO sync_info (key, valor)
+                VALUES ('ultima_actualizacion_global', ?)
+            ''', (datetime.now().isoformat(),))
+
+            conn.commit()
+
+    def ejecutar(self, query, params=()):
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, params)
+            conn.commit()
+            return cursor
+
+    def consultar(self, query, params=()):
+        with self.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute(query, params)
+            return cursor.fetchall()
 
 class ConfigManager:
     """Maneja la configuración de la aplicación con sincronización en red"""
     
-    def __init__(self):
-        self.ruta_config_dir = r"\\tpssgofs04.tpsouth.corp\SHARE\STAFF\03_WFM\02_MC\MissionControl\2019\16. WOM RETENCION IN\4.Roster Wom+Status"
+    def __init__(self, ruta_custom=None):
+        self.ruta_config_dir = ruta_custom or r"\\tpssgofs04.tpsouth.corp\SHARE\STAFF\03_WFM\02_MC\MissionControl\2019\16. WOM RETENCION IN\4.Roster Wom+Status"
         self.config_file = os.path.join(self.ruta_config_dir, "config_asistencia_wom.json")
         
         self.default_config = {
@@ -51,6 +134,54 @@ class ConfigManager:
         self.config = self.cargar_config()
         self.ultimo_modificado = self.obtener_timestamp_archivo()
         
+        # Inicializar DB y migrar si es necesario
+        self.db_file = os.path.join(self.ruta_config_dir, "asistencia_wom.db")
+        try:
+            # Intentar asegurar que el directorio existe para probar conexión
+            if not os.path.exists(self.ruta_config_dir):
+                os.makedirs(self.ruta_config_dir, exist_ok=True)
+            self.db_mgr = DatabaseManager(self.db_file)
+        except Exception as e:
+            print(f"⚠️ Error accediendo a ruta de red: {e}. Usando DB local.")
+            self.db_file = "asistencia_wom_local.db"
+            self.db_mgr = DatabaseManager(self.db_file)
+
+        self._migrar_datos_json_a_db()
+
+        # Sincronización DB
+        res = self.db_mgr.consultar("SELECT valor FROM sync_info WHERE key = 'ultima_actualizacion_global'")
+        self.ultimo_sync_global = res[0][0] if res else None
+
+    def _migrar_datos_json_a_db(self):
+        """Migra feedbacks del JSON a SQLite una sola vez"""
+        if 'feedbacks' in self.config and self.config['feedbacks']:
+            print("📦 Migrando feedbacks de JSON a DB...")
+            migrados = 0
+            for key, data in self.config['feedbacks'].items():
+                try:
+                    # Formato key: TIPO_USUARIO_DIA o TIPO_USUARIO
+                    parts = key.split('_')
+                    tipo = parts[0]
+                    usuario = parts[1]
+                    dia = parts[2] if len(parts) > 2 else "Global"
+
+                    feedback = data.get('feedback', '')
+                    ampliacion = data.get('ampliacion', '')
+                    fecha = data.get('fecha', datetime.now().isoformat())
+
+                    self.db_mgr.ejecutar('''
+                        INSERT OR REPLACE INTO feedbacks (id, tipo, usuario, dia, feedback, ampliacion, fecha)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ''', (key, tipo, usuario, dia, feedback, ampliacion, fecha))
+                    migrados += 1
+                except Exception as e:
+                    print(f"Error migrando feedback {key}: {e}")
+
+            # Limpiar feedbacks de config para no migrar de nuevo
+            self.config['feedbacks'] = {}
+            self.guardar_config()
+            print(f"✅ Migración completada: {migrados} registros.")
+
     def obtener_timestamp_archivo(self):
         """Obtiene timestamp de última modificación del archivo config"""
         try:
@@ -107,66 +238,66 @@ class ConfigManager:
             self.ultimo_modificado = self.obtener_timestamp_archivo()
             return True
         return False
+
+    def verificar_cambios_db(self):
+        """Verifica si hubo cambios en la base de datos (feedback o turnos)"""
+        res = self.db_mgr.consultar("SELECT valor FROM sync_info WHERE key = 'ultima_actualizacion_global'")
+        if res:
+            nuevo_sync = res[0][0]
+            if not self.ultimo_sync_global or nuevo_sync > self.ultimo_sync_global:
+                self.ultimo_sync_global = nuevo_sync
+                return True
+        return False
     
     def guardar_feedback(self, tipo, usuario, feedback, ampliacion, dia=None):
-        """Guarda feedback de un agente específico, opcionalmente para un día"""
-        if 'feedbacks' not in self.config:
-            self.config['feedbacks'] = {}
+        """Guarda feedback en SQLite y actualiza sync global"""
+        dia = dia or "Global"
+        key = f"{tipo}_{usuario}_{dia}"
+        fecha = datetime.now().isoformat()
         
-        # Si no se especifica día, mantener compatibilidad (o usar placeholder global)
-        # Pero la nueva lógica siempre enviará día.
-        if dia:
-            key = f"{tipo}_{usuario}_{dia}"
-        else:
-            key = f"{tipo}_{usuario}" # Legacy fallback
-            
-        self.config['feedbacks'][key] = {
-            'feedback': feedback,
-            'ampliacion': ampliacion,
-            'fecha': datetime.now().isoformat()
-        }
-        self.guardar_config()
+        self.db_mgr.ejecutar('''
+            INSERT OR REPLACE INTO feedbacks (id, tipo, usuario, dia, feedback, ampliacion, fecha)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+        ''', (key, tipo, usuario, dia, feedback, ampliacion, fecha))
+
+        # Actualizar timestamp global para sincronización
+        self.db_mgr.ejecutar('''
+            INSERT OR REPLACE INTO sync_info (key, valor)
+            VALUES ('ultima_actualizacion_global', ?)
+        ''', (fecha,))
     
     def obtener_feedback(self, tipo, usuario, dia=None):
-        """Obtiene feedback de un agente"""
-        if 'feedbacks' not in self.config:
-            return {}
-            
-        if dia:
-            key = f"{tipo}_{usuario}_{dia}"
-        else:
-            key = f"{tipo}_{usuario}"
-            
-        return self.config['feedbacks'].get(key, {})
+        """Obtiene feedback desde SQLite"""
+        dia = dia or "Global"
+        key = f"{tipo}_{usuario}_{dia}"
+
+        res = self.db_mgr.consultar('SELECT feedback, ampliacion, fecha FROM feedbacks WHERE id = ?', (key,))
+        if res:
+            return {
+                'feedback': res[0][0],
+                'ampliacion': res[0][1],
+                'fecha': res[0][2]
+            }
+        return {}
     
     def limpiar_feedbacks_obsoletos(self, usuarios_actuales):
-        """Elimina feedbacks de usuarios que ya no están en el roster"""
-        # Nota: usuarios_actuales ahora debería contener solo usuarios validos (SIN DIA)
-        # Pero las keys tienen DIA.
-        if 'feedbacks' not in self.config:
-            return
-        
-        feedbacks_actuales = {}
-        for key, value in self.config['feedbacks'].items():
-            # Key formato: TIPO_USUARIO_DIA o TIPO_USUARIO (legacy)
-            parts = key.split('_')
-            # Intentar reconstruir usuario base
-            # Formatos posibles: 
-            # INB_JPEREZ (Legacy) -> parts[0]=INB, parts[1]=JPEREZ
-            # INB_JPEREZ_Lunes -> parts[0]=INB, parts[1]=JPEREZ, parts[2]=Lunes
-            
-            tipo_usuario = f"{parts[0]}_{parts[1]}"
-            if tipo_usuario in usuarios_actuales:
-                feedbacks_actuales[key] = value
-            # Mantener "replanificados" si el usuario base existe
-            elif 'replanificado' in key:
-                 # INB_JPEREZ_Lunes_replanificado
-                 tipo_usuario_repl = f"{parts[0]}_{parts[1]}"
-                 if tipo_usuario_repl in usuarios_actuales:
-                     feedbacks_actuales[key] = value
-        
-        self.config['feedbacks'] = feedbacks_actuales
-        self.guardar_config()
+        """Elimina feedbacks y modificaciones de usuarios que ya no están en el roster"""
+        # Obtener todas las claves actuales de la DB
+        todos_feedbacks = self.db_mgr.consultar("SELECT id FROM feedbacks")
+        for (f_id,) in todos_feedbacks:
+            parts = f_id.split('_')
+            if len(parts) >= 2:
+                tipo_usuario = f"{parts[0]}_{parts[1]}"
+                if tipo_usuario not in usuarios_actuales:
+                    self.db_mgr.ejecutar("DELETE FROM feedbacks WHERE id = ?", (f_id,))
+
+        todas_mods = self.db_mgr.consultar("SELECT id FROM modificaciones_turno")
+        for (m_id,) in todas_mods:
+            parts = m_id.split('_')
+            if len(parts) >= 2:
+                tipo_usuario = f"{parts[0]}_{parts[1]}"
+                if tipo_usuario not in usuarios_actuales:
+                    self.db_mgr.ejecutar("DELETE FROM modificaciones_turno WHERE id = ?", (m_id,))
 
 class RosterProcessor:
     """Procesa el archivo de roster"""
@@ -181,36 +312,89 @@ class RosterProcessor:
         self.ausentes_planificados_inb = []
         self.ausentes_planificados_out = []
     
+    def _detectar_columna(self, keywords, exclude=[]):
+        """Detecta índice de columna por palabras clave"""
+        # Buscar en cabeceras
+        for i, col in enumerate(self.df.columns):
+            if i in exclude: continue
+            col_str = str(col).lower()
+            if any(k.lower() in col_str for k in keywords):
+                return i
+
+        # Buscar en las primeras 10 filas si la cabecera no es clara
+        for i in range(min(10, len(self.df))):
+            for j, val in enumerate(self.df.iloc[i]):
+                if j in exclude: continue
+                val_str = str(val).lower()
+                if any(re.search(rf'\b{k.lower()}\b', val_str) for k in keywords):
+                    return j
+        return None
+
     def procesar(self):
         try:
             self.df = pd.read_excel(self.ruta, engine='openpyxl')
             
-            cols_dias = {
-                'Lunes': 4, 'Martes': 5, 'Miércoles': 6, 'Jueves': 7,
-                'Viernes': 8, 'Sábado': 9, 'Domingo': 10
+            # Detección dinámica de columnas
+            col_campaña = self._detectar_columna(['Campaña', 'Skill', 'Campa'])
+            col_supervisor = self._detectar_columna(['Supervisor', 'Lider', 'Líder'])
+            col_apellido = self._detectar_columna(['Apellido', 'Last Name'])
+            col_nombre = self._detectar_columna(['Nombre', 'First Name'], exclude=[col_apellido] if col_apellido is not None else [])
+            col_usuario_inb = self._detectar_columna(['ID', 'Usuario', 'Login'], exclude=[col_supervisor, col_apellido, col_nombre] if None not in [col_supervisor, col_apellido, col_nombre] else [])
+            col_usuario_out = self._detectar_columna(['ID', 'Usuario', 'Login'], exclude=[col_supervisor, col_apellido, col_nombre, col_usuario_inb] if None not in [col_supervisor, col_apellido, col_nombre, col_usuario_inb] else [])
+
+            # Fallback si solo hay una columna de usuario para ambos
+            if col_usuario_inb is not None and col_usuario_out is None:
+                col_usuario_out = col_usuario_inb
+
+            # Si no detectó bien, usar fallbacks históricos
+            col_campaña = col_campaña if col_campaña is not None else 25
+            col_supervisor = col_supervisor if col_supervisor is not None else 1
+            col_apellido = col_apellido if col_apellido is not None else 2
+            col_nombre = col_nombre if col_nombre is not None else 3
+
+            cols_indices = {
+                'supervisor': col_supervisor,
+                'apellido': col_apellido,
+                'nombre': col_nombre,
+                'usuario_inb': col_usuario_inb if col_usuario_inb is not None else 43,
+                'usuario_out': col_usuario_out if col_usuario_out is not None else 52
             }
+
+            cols_dias = {}
+            for dia in ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo']:
+                idx = self._detectar_columna([dia])
+                if idx is not None:
+                    cols_dias[dia] = idx
             
-            df_inb = self.df[self.df.iloc[:, 25] == 'WOM - Retención IN'].copy()
-            self.agentes_inb = self._procesar_agentes(df_inb, cols_dias, 43, 'INB')
+            # Fallback días si no detectó
+            if not cols_dias:
+                cols_dias = {'Lunes': 4, 'Martes': 5, 'Miércoles': 6, 'Jueves': 7, 'Viernes': 8, 'Sábado': 9, 'Domingo': 10}
+
+            df_inb = self.df[self.df.iloc[:, col_campaña].astype(str).str.contains('WOM - Retención IN', na=False)].copy()
+            self.agentes_inb = self._procesar_agentes(df_inb, cols_dias, cols_indices, 'INB')
             
-            df_out = self.df[self.df.iloc[:, 25] == 'WOM - Retención OUT / 103'].copy()
-            self.agentes_out = self._procesar_agentes(df_out, cols_dias, 52, 'OUT')
+            df_out = self.df[self.df.iloc[:, col_campaña].astype(str).str.contains('WOM - Retención OUT', na=False)].copy()
+            self.agentes_out = self._procesar_agentes(df_out, cols_dias, cols_indices, 'OUT')
             
             return True
         except Exception as e:
             print(f"Error procesando roster: {e}")
+            import traceback
+            traceback.print_exc()
             return False
     
-    def _procesar_agentes(self, df, cols_dias, col_usuario, tipo):
+    def _procesar_agentes(self, df, cols_dias, cols_indices, tipo):
         agentes = []
         ausentes_planificados = []
         
+        col_usuario = cols_indices['usuario_inb'] if tipo == 'INB' else cols_indices['usuario_out']
+
         for idx, row in df.iterrows():
             try:
                 agente = {
-                    'supervisor': str(row.iloc[1]) if pd.notna(row.iloc[1]) else '',
-                    'apellido': str(row.iloc[2]) if pd.notna(row.iloc[2]) else '',
-                    'nombre': str(row.iloc[3]) if pd.notna(row.iloc[3]) else '',
+                    'supervisor': str(row.iloc[cols_indices['supervisor']]) if pd.notna(row.iloc[cols_indices['supervisor']]) else '',
+                    'apellido': str(row.iloc[cols_indices['apellido']]) if pd.notna(row.iloc[cols_indices['apellido']]) else '',
+                    'nombre': str(row.iloc[cols_indices['nombre']]) if pd.notna(row.iloc[cols_indices['nombre']]) else '',
                     'usuario': str(row.iloc[col_usuario]).upper() if pd.notna(row.iloc[col_usuario]) else '',
                     'tipo': tipo,
                     'turnos': {},
@@ -626,6 +810,7 @@ class AsistenciaWOMApp:
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         
         self.tree_inb.bind('<Double-1>', lambda e: self.editar_feedback(e, 'INB'))
+        self.tree_inb.bind('<Button-3>', lambda e: self.mostrar_menu_contextual(e, 'INB'))
     
     def crear_tab_proyeccion_inb(self):
         tab = ttk.Frame(self.notebook)
@@ -740,6 +925,7 @@ class AsistenciaWOMApp:
         scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
         
         self.tree_out.bind('<Double-1>', lambda e: self.editar_feedback(e, 'OUT'))
+        self.tree_out.bind('<Button-3>', lambda e: self.mostrar_menu_contextual(e, 'OUT'))
     
     def crear_tab_proyeccion_out(self):
         tab = ttk.Frame(self.notebook)
@@ -838,8 +1024,11 @@ class AsistenciaWOMApp:
         def sincronizar():
             while self.auto_sync:
                 time.sleep(5)
-                # Solo recargar si HAY cambios externos (otro usuario modificó)
-                if self.config_mgr.recargar_si_cambio():
+                # Recargar si cambió el JSON o la base de datos
+                cambio_json = self.config_mgr.recargar_si_cambio()
+                cambio_db = self.config_mgr.verificar_cambios_db()
+
+                if cambio_json or cambio_db:
                     # IMPORTANTE: No sobrescribir todo, solo actualizar lo necesario
                     self.root.after(0, self.sincronizar_cambios_externos)
         
@@ -1400,40 +1589,52 @@ class AsistenciaWOMApp:
             turno_str = ""
             debe_estar = False # Solo relevante si es hoy
             
-            # Lógica de Replanificación (CON DIA)
-            key_replanificado = f"{tipo}_{usuario}_{dia_seleccionado}_replanificado"
-            turno_replanificado = None
-            if key_replanificado in self.config_mgr.config.get('feedbacks', {}):
-                turno_replanificado = self.config_mgr.config['feedbacks'][key_replanificado]
+            # Carga de Feedback (DB)
+            feedback_data = self.config_mgr.obtener_feedback(tipo, usuario, dia_seleccionado)
+            feedback = feedback_data.get('feedback', '')
+            ampliacion = feedback_data.get('ampliacion', '')
+
+            # Lógica de Modificación de Turno Manual (DB)
+            key_mod = f"{tipo}_{usuario}_{dia_seleccionado}"
+            res_mod = self.config_mgr.db_mgr.consultar("SELECT nuevo_turno FROM modificaciones_turno WHERE id = ?", (key_mod,))
+            turno_manual = res_mod[0][0] if res_mod else None
             
-            # Lógica de Turno
+            # Lógica de Turno base
             if turno_info['tipo'] == 'turno':
                 turno_str = f"{turno_info['inicio']} - {turno_info['fin']}"
-                if es_hoy:
-                    try:
-                        inicio = datetime.strptime(turno_info['inicio'], '%H:%M').time()
-                        fin = datetime.strptime(turno_info['fin'], '%H:%M').time()
-                        debe_estar = inicio <= hora_actual <= fin
-                    except:
-                        pass
             elif turno_info['tipo'] == 'permiso':
                 turno_str = turno_info['permiso']
-                # Si hay replanificación, mostrar el nuevo turno en lugar del permiso
-                if turno_replanificado:
-                     turno_str = turno_replanificado
-                     if es_hoy:
-                         debe_estar = True # Asumimos que si se replanificó es para trabajar hoy
-            
-            # MOSTRAR SIEMPRE si selecciona otro día, o aplicar filtro "debe estar" si es hoy
-            # Pero la regla original era mostrar solo los que deben estar O tienen algo relevante.
-            # Si seleccionamos otro día, quizás queremos ver TODO el roster de ese día?
-            # Asumiremos mostrar todo el roster del día para facilitar gestión.
+
+            # Priorizar turno manual sobre el del roster
+            if turno_manual:
+                turno_str = turno_manual
+
+            # Determinar si debe estar presente (Solo para el día de HOY)
             if es_hoy:
-                 if not debe_estar and turno_info['tipo'] != 'turno' and not turno_replanificado:
+                if turno_str == "OFF":
+                    debe_estar = False
+                elif " - " in turno_str:
+                    try:
+                        ini_s, fin_s = turno_str.split(" - ")
+                        inicio = datetime.strptime(ini_s, '%H:%M').time()
+                        fin = datetime.strptime(fin_s, '%H:%M').time()
+                        debe_estar = inicio <= hora_actual <= fin
+                    except:
+                        debe_estar = False
+                else:
+                    # Otros casos (permisos sin modificar)
+                    debe_estar = False
+            
+            # Filtro de visualización
+            if es_hoy:
+                 # Mostrar si debe estar, o si ya está presente, o si tiene feedback
+                 info_lilo = self.lilo_proc.usuarios_conectados.get(usuario, {})
+                 esta_presente = info_lilo.get('estado') in ['conectado', 'desconectado_con_tiempo']
+                 if not debe_estar and not esta_presente and not feedback:
                     continue
             else:
                  # Mostrar todos los que tienen turno o permiso ese día
-                 if turno_info['tipo'] == 'vacio' and not turno_replanificado:
+                 if turno_str == "" or turno_str == "vacio":
                      continue
             
             # Estado conexión
@@ -1579,6 +1780,115 @@ class AsistenciaWOMApp:
             else:
                 tree.heading(col, text=col, command=lambda c=col: self.ordenar_tabla(tipo, c))
     
+    def abrir_modificar_turno(self, tipo):
+        """Abre ventana para modificar manualmente el turno de un agente"""
+        tree = self.tree_inb if tipo == 'INB' else self.tree_out
+        selection = tree.selection()
+        if not selection:
+            return
+
+        item = selection[0]
+        values = tree.item(item, 'values')
+        usuario = tree.item(item, 'tags')[0]
+
+        combo = self.combo_dia_asist_inb if tipo == 'INB' else self.combo_dia_asist_out
+        dia = combo.get()
+
+        win = tk.Toplevel(self.root)
+        win.title(f"Modificar Turno - {dia}")
+        win.geometry("400x300")
+        win.transient(self.root)
+        win.grab_set()
+
+        ttk.Label(win, text=f"Agente: {values[2]} {values[1]}",
+                 font=('Arial', 11, 'bold')).pack(pady=10)
+        ttk.Label(win, text=f"Día seleccionado: {dia}", foreground='blue').pack()
+        ttk.Label(win, text=f"Turno actual: {values[3]}").pack(pady=5)
+
+        frame_turno = ttk.Frame(win, padding=20)
+        frame_turno.pack()
+
+        ttk.Label(frame_turno, text="Nuevo horario:").grid(row=0, column=0, pady=5)
+
+        f_inputs = ttk.Frame(frame_turno)
+        f_inputs.grid(row=0, column=1, padx=10)
+
+        entry_inicio = ttk.Entry(f_inputs, width=8)
+        entry_inicio.pack(side=tk.LEFT)
+
+        ttk.Label(f_inputs, text=" - ").pack(side=tk.LEFT)
+
+        entry_fin = ttk.Entry(f_inputs, width=8)
+        entry_fin.pack(side=tk.LEFT)
+
+        # Pre-cargar valores si es posible
+        if '-' in values[3]:
+            try:
+                ini, fin = values[3].split(' - ')
+                entry_inicio.insert(0, ini.strip())
+                entry_fin.insert(0, fin.strip())
+            except:
+                entry_inicio.insert(0, "09:00")
+                entry_fin.insert(0, "18:00")
+        else:
+            entry_inicio.insert(0, "09:00")
+            entry_fin.insert(0, "18:00")
+
+        ttk.Label(win, text="Use 'OFF' en inicio para marcar día libre",
+                 font=('Arial', 8, 'italic')).pack()
+
+        def guardar():
+            inicio = entry_inicio.get().strip().upper()
+            fin = entry_fin.get().strip().upper()
+
+            nuevo_turno = "OFF" if inicio == "OFF" else f"{inicio} - {fin}"
+
+            # Validación básica de formato si no es OFF
+            if nuevo_turno != "OFF":
+                try:
+                    datetime.strptime(inicio, "%H:%M")
+                    datetime.strptime(fin, "%H:%M")
+                except:
+                    messagebox.showerror("Error", "Formato de hora inválido (HH:MM)")
+                    return
+
+            self._guardar_modificacion_turno(tipo, usuario, dia, nuevo_turno)
+            messagebox.showinfo("Éxito", f"Turno modificado para {dia}:\n{nuevo_turno}")
+            win.destroy()
+            self.actualizar_tabla_asistencia(tipo)
+
+        ttk.Button(win, text="💾 Guardar Cambios", command=guardar).pack(pady=20)
+
+    def _guardar_modificacion_turno(self, tipo, usuario, dia, nuevo_turno):
+        """Guarda la modificación de turno en la base de datos"""
+        key = f"{tipo}_{usuario}_{dia}"
+        fecha = datetime.now().isoformat()
+
+        self.config_mgr.db_mgr.ejecutar('''
+            INSERT OR REPLACE INTO modificaciones_turno (id, tipo, usuario, dia, nuevo_turno, fecha)
+            VALUES (?, ?, ?, ?, ?, ?)
+        ''', (key, tipo, usuario, dia, nuevo_turno, fecha))
+
+        # Actualizar timestamp global para sincronización
+        self.config_mgr.db_mgr.ejecutar('''
+            INSERT OR REPLACE INTO sync_info (key, valor)
+            VALUES ('ultima_actualizacion_global', ?)
+        ''', (fecha,))
+
+    def mostrar_menu_contextual(self, event, tipo):
+        """Muestra menú de clic derecho para feedback y modificación de turno"""
+        tree = self.tree_inb if tipo == 'INB' else self.tree_out
+        item = tree.identify_row(event.y)
+
+        if item:
+            tree.selection_set(item)
+            menu = tk.Menu(self.root, tearoff=0)
+            menu.add_command(label="📝 Editar Feedback",
+                            command=lambda: self.editar_feedback(None, tipo))
+            menu.add_command(label="🕒 Modificar Turno",
+                            command=lambda: self.abrir_modificar_turno(tipo))
+            menu.post(event.x_root, event.y_root)
+
     def editar_feedback(self, event, tipo):
         tree = self.tree_inb if tipo == 'INB' else self.tree_out
         selection = tree.selection()
@@ -2250,16 +2560,36 @@ class AsistenciaWOMApp:
         franja_time = franja_dt.time()
         
         for agente in agentes:
+            usuario = agente['usuario']
+
+            # Obtener modificación manual de la DB para ese día
+            key_mod = f"{tipo}_{usuario}_{dia}"
+            res_mod = self.config_mgr.db_mgr.consultar("SELECT nuevo_turno FROM modificaciones_turno WHERE id = ?", (key_mod,))
+            turno_manual = res_mod[0][0] if res_mod else None
+
             turno_info = agente['turnos'].get(dia, {'tipo': 'vacio'})
             
-            if turno_info['tipo'] != 'turno':
+            # Si es OFF manual, no cuenta
+            if turno_manual == "OFF":
+                continue
+
+            # Si no hay turno manual y tampoco turno base, no cuenta
+            if not turno_manual and turno_info['tipo'] != 'turno':
                 continue
             
-            inicio_original = datetime.strptime(turno_info['inicio'], '%H:%M').time()
-            fin_original = datetime.strptime(turno_info['fin'], '%H:%M').time()
+            # Definir inicio y fin base
+            if turno_manual and " - " in turno_manual:
+                try:
+                    ini_s, fin_s = turno_manual.split(" - ")
+                    inicio_original = datetime.strptime(ini_s, '%H:%M').time()
+                    fin_original = datetime.strptime(fin_s, '%H:%M').time()
+                except:
+                    continue
+            else:
+                inicio_original = datetime.strptime(turno_info['inicio'], '%H:%M').time()
+                fin_original = datetime.strptime(turno_info['fin'], '%H:%M').time()
             
-            usuario = agente['usuario']
-            feedback_data = self.config_mgr.obtener_feedback(tipo, usuario)
+            feedback_data = self.config_mgr.obtener_feedback(tipo, usuario, dia)
             feedback = feedback_data.get('feedback', '')
             ampliacion = feedback_data.get('ampliacion', '')
             
@@ -2428,12 +2758,28 @@ class AsistenciaWOMApp:
             messagebox.showinfo("Éxito", f"Datos exportados correctamente a:\n{archivo}")
             
             if messagebox.askyesno("Abrir archivo", "¿Desea abrir el archivo exportado?"):
-                os.startfile(archivo)
+                self.abrir_archivo(archivo)
         
         except Exception as e:
             messagebox.showerror("Error", f"Error exportando: {str(e)}")
     
+    def abrir_archivo(self, ruta):
+        """Abre un archivo de forma multiplataforma"""
+        if sys.platform == 'win32':
+            os.startfile(ruta)
+        elif sys.platform == 'darwin':
+            subprocess.run(['open', ruta])
+        else:
+            try:
+                subprocess.run(['xdg-open', ruta])
+            except:
+                pass
+
     def enviar_email(self):
+        if not HAS_WIN32:
+            messagebox.showerror("Error", "La integración con Outlook solo está disponible en Windows.")
+            return
+
         try:
             total_inb = len(self.tree_inb.get_children())
             presentes_inb = sum(1 for item in self.tree_inb.get_children() 

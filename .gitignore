@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.db
+*.db-journal
+*.bak
+*.xlsx
+*.html
+*.csv
+test_dir/
+test_config/
+test_backend.py

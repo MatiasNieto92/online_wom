@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+asistencia_wom.db
+*.db
+*.json.bak

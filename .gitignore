@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.db
+*.db-journal
+*.bak
+config_wom/
+config_wom_test/
+config_wom_local/
+*.xlsx
+*.html
+*.csv
